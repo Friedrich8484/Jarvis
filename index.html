@@ -18,6 +18,10 @@
   .user { text-align: right; color: #fff; }
   .jarvis { color: #7fdcff; }
   a { color: #fff; }
+  #chats { flex: 1; width: min(700px, 100%); overflow-y: auto; padding: 8px 16px; }
+  #chats[hidden] { display: none; }
+  .row { display: flex; gap: 8px; margin: 8px 0; }
+  .row button:first-child { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   form { width: min(700px, 100%); display: flex; gap: 8px; padding: 12px 16px; }
   input { flex: 1; min-width: 0; background: #06182a; color: #fff; border: 1px solid #1c6f99; border-radius: 8px; padding: 10px; }
 </style>
@@ -27,11 +31,14 @@
   <button id="keyBtn" type="button">API-Key</button>
   <button id="elevenBtn" type="button">Stimmen-Key</button>
   <button id="skillBtn" type="button">Gelernt</button>
+  <button id="chatsBtn" type="button">Chats</button>
+  <button id="newBtn" type="button">Neuer Chat</button>
   <button id="micBtn" type="button">Mikrofon an</button>
 </header>
 <canvas id="orb" width="500" height="500"></canvas>
 <div id="status">BEREIT</div>
 <div id="log"></div>
+<div id="chats" hidden></div>
 <form id="form">
   <input id="text" placeholder="Schreib mit Jarvis..." autocomplete="off">
   <button>Senden</button>
@@ -60,7 +67,58 @@ function setState(s) {
   $("status").textContent = { idle: micOn ? "SAG \"HEY JARVIS\"" : "BEREIT", listening: "ICH HÖRE ZU",
                               thinking: "ICH DENKE NACH", speaking: "ICH SPRECHE" }[s];
 }
-function addMsg(who, text) {
+// ---------- Chats speichern ----------
+let chats = load("jarvis_chats", []);
+let chat = null; // aktueller Chat, entsteht mit der ersten Nachricht
+function record(who, text) {
+  if (!chat) {
+    if (who !== "user") return;
+    chat = { id: Date.now(), date: new Date().toLocaleDateString("de-DE"), title: text.slice(0, 60), messages: [] };
+  }
+  chat.messages = [...chat.messages, { who, text }].slice(-200);
+  chats = [chat, ...chats.filter(c => c.id !== chat.id)].slice(0, 50);
+  save("jarvis_chats", chats);
+}
+function showChats(open) {
+  $("chats").hidden = !open;
+  $("log").style.display = open ? "none" : "";
+  if (!open) return;
+  $("chats").replaceChildren(...chats.map(c => {
+    const row = Object.assign(document.createElement("div"), { className: "row" });
+    const openBtn = Object.assign(document.createElement("button"), { type: "button", textContent: c.date + " · " + c.title, onclick: () => openChat(c) });
+    const delBtn = Object.assign(document.createElement("button"), { type: "button", textContent: "Löschen" });
+    delBtn.onclick = () => { // zweimal tippen, damit nichts aus Versehen verschwindet
+      if (busy) return;
+      if (delBtn.textContent !== "Sicher?") return void (delBtn.textContent = "Sicher?");
+      chats = chats.filter(x => x.id !== c.id); save("jarvis_chats", chats);
+      if (chat?.id === c.id) newChat();
+      showChats(true);
+    };
+    row.append(openBtn, delBtn);
+    return row;
+  }));
+  if (!chats.length) $("chats").textContent = "Noch keine gespeicherten Chats.";
+}
+function newChat() {
+  if (busy) return;
+  chat = null; history = []; $("log").replaceChildren(); showChats(false);
+}
+function openChat(c) {
+  if (busy) return;
+  chat = c; $("log").replaceChildren(); showChats(false);
+  for (const m of c.messages) addMsg(m.who, m.text, false);
+  history = c.messages.slice(-20).map(m => ({ role: m.who === "user" ? "user" : "model", parts: [{ text: m.text }] }));
+  while (history.length && history[0].role !== "user") history.shift();
+}
+function searchChats(query) {
+  const words = String(query).toLowerCase().split(/\s+/).filter(Boolean);
+  return chats.filter(c => c.id !== chat?.id)
+    .flatMap(c => c.messages.map(m => ({ date: c.date, who: m.who, text: m.text.slice(0, 300) })))
+    .filter(m => words.some(w => m.text.toLowerCase().includes(w))).slice(0, 15);
+}
+
+function addMsg(who, text, keep = true) {
+  if (keep && text) record(who, text);
   const div = document.createElement("div");
   div.className = "msg " + who;
   div.textContent = text;
@@ -264,7 +322,8 @@ const TOOLS = [
   fn("remember", "Merkt sich dauerhaft eine Information über den Boss", { fact: str("Die Information") }),
   fn("save_skill", "Speichert dauerhaft, wie du etwas tun sollst. Nutze es, wenn der Boss dir etwas erklärt oder dich korrigiert. Gleicher Titel ersetzt den alten.",
     { title: str("Kurzer Titel"), instructions: str("Die Anleitung") }),
-  fn("forget_all", "Löscht alles Gemerkte und alle Skills, nur auf ausdrücklichen Wunsch")
+  fn("search_chats", "Durchsucht frühere Chats mit dem Boss. Nutze es, wenn er sich auf ein früheres Gespräch bezieht.", { query: str("Suchwörter, durch Leerzeichen getrennt") }),
+  fn("forget_all", "Löscht alles Gemerkte und alle Skills (nicht die Chats), nur auf ausdrücklichen Wunsch")
 ];
 
 async function runTool(name, args) {
@@ -293,6 +352,7 @@ async function runTool(name, args) {
     return { city: p.name, current: w.current, daily: w.daily };
   }
   if (name === "remember") { memory.push(args.fact); save("jarvis_memory", memory); return { result: "Gemerkt" }; }
+  if (name === "search_chats") return { treffer: searchChats(args.query) };
   if (name === "save_skill") {
     const title = String(args.title).slice(0, 60);
     skills = [...skills.filter(k => k.title !== title), { title, instructions: String(args.instructions).slice(0, 600) }].slice(-20);
@@ -339,6 +399,7 @@ async function ask(text) {
   if (busy) return;
   if (!apiKey) { addMsg("jarvis", "Boss, mir fehlt der API-Key. Tippe oben auf „API-Key“."); return; }
   busy = true;
+  showChats(false);
   stopRecognition();
   addMsg("user", text);
   setState("thinking");
@@ -395,6 +456,8 @@ $("elevenBtn").onclick = () => {
 };
 $("skillBtn").onclick = () => addMsg("jarvis", "Gemerkt: " + (memory.join("; ") || "nichts") +
   "\nSkills:\n" + (skills.map(k => "• " + k.title + ": " + k.instructions).join("\n") || "keine"));
+$("chatsBtn").onclick = () => showChats($("chats").hidden);
+$("newBtn").onclick = newChat;
 $("micBtn").onclick = () => {
   if (!SR) return addMsg("jarvis", "Dieser Browser kann keine Spracherkennung. Nimm Google Chrome.");
   setMic(!micOn);

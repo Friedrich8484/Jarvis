@@ -18,6 +18,11 @@
   .user { text-align: right; color: #fff; }
   .jarvis { color: #7fdcff; }
   a { color: #fff; }
+  .file { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+  .file a { background: #06182a; border: 1px solid #1c6f99; border-radius: 8px; padding: 8px 14px; text-decoration: none; }
+  #preview { position: fixed; inset: 0; background: #02060d; display: flex; flex-direction: column; gap: 8px; padding: 12px; z-index: 5; }
+  #preview[hidden] { display: none; }
+  #preview iframe { flex: 1; width: 100%; border: 0; background: #fff; }
   #chats { flex: 1; width: min(700px, 100%); overflow-y: auto; padding: 8px 16px; }
   #chats[hidden] { display: none; }
   .row { display: flex; gap: 8px; margin: 8px 0; }
@@ -33,12 +38,18 @@
   <button id="skillBtn" type="button">Gelernt</button>
   <button id="chatsBtn" type="button">Chats</button>
   <button id="newBtn" type="button">Neuer Chat</button>
+  <button id="filesBtn" type="button">Dateien</button>
   <button id="micBtn" type="button">Mikrofon an</button>
 </header>
 <canvas id="orb" width="500" height="500"></canvas>
 <div id="status">BEREIT</div>
 <div id="log"></div>
 <div id="chats" hidden></div>
+<div id="preview" hidden>
+  <button id="closePreview" type="button">Vorschau schließen</button>
+  <!-- Bewusst ohne allow-same-origin: erstellte Seiten kommen so nicht an deine Keys und Chats -->
+  <iframe id="frame" sandbox="allow-scripts" title="Vorschau"></iframe>
+</div>
 <form id="form">
   <input id="text" placeholder="Schreib mit Jarvis..." autocomplete="off">
   <button>Senden</button>
@@ -310,6 +321,61 @@ async function onHeard(said) {
   await ask(command);
 }
 
+// ---------- Dateien erstellen ----------
+const CODE_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite"];
+let files = load("jarvis_files", []);
+
+function fileCard(file) {
+  const row = Object.assign(document.createElement("div"), { className: "file" });
+  row.append(Object.assign(document.createElement("span"), { textContent: "📄 " + file.name }));
+  if (/\.(html?|svg)$/i.test(file.name)) {
+    const view = Object.assign(document.createElement("button"), { type: "button", textContent: "Vorschau" });
+    view.onclick = () => { $("frame").srcdoc = file.content; $("preview").hidden = false; };
+    row.append(view);
+  }
+  // octet-stream: wird gespeichert statt auf dieser Adresse geöffnet
+  const url = URL.createObjectURL(new Blob([file.content], { type: "application/octet-stream" }));
+  row.append(Object.assign(document.createElement("a"), { href: url, download: file.name, textContent: "Herunterladen" }));
+  return row;
+}
+
+async function createFile(filename, description) {
+  const name = String(filename).replace(/[^\w.\- äöüÄÖÜß]/g, "_").slice(0, 80) || "datei.txt";
+  const old = files.find(f => f.name === name);
+  const prompt = "Erstelle den vollständigen Inhalt der Datei \"" + name + "\". Auftrag: " + description +
+    (old ? "\n\nBisheriger Inhalt, den du anpassen sollst:\n" + old.content : "") +
+    "\n\nGib NUR den Dateiinhalt aus, ohne Erklärung und ohne Markdown. HTML-Dateien enthalten CSS und JavaScript direkt und funktionieren auf dem iPad.";
+  const note = addMsg("jarvis", "Ich erstelle " + name + " …", false);
+  try {
+    let lastError;
+    for (const model of CODE_MODELS) {
+      try {
+        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+          signal: AbortSignal.timeout(90000),
+          body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error?.message || res.status);
+        const candidate = data.candidates?.[0];
+        if (candidate?.finishReason === "MAX_TOKENS") throw new Error("Datei zu groß, bitte in Teile aufteilen");
+        let content = (candidate?.content?.parts || []).filter(p => p.text && !p.thought).map(p => p.text).join("").trim();
+        content = content.replace(/^```[\w-]*\n/, "").replace(/\n```$/, "");
+        if (!content) throw new Error("Leere Datei");
+        const file = { name, content };
+        files = [file, ...files.filter(f => f.name !== name)].slice(0, 20);
+        save("jarvis_files", files);
+        record("jarvis", "Datei erstellt: " + name);
+        $("log").appendChild(fileCard(file));
+        $("log").scrollTop = $("log").scrollHeight;
+        return { result: "Datei erstellt. Der Boss sieht sie im Chat und unter Dateien. Sie ist noch nicht online." };
+      } catch (e) { lastError = e; }
+    }
+    throw lastError;
+  } finally { note.remove(); }
+}
+
 // ---------- Werkzeuge (was Jarvis TUN kann) ----------
 const str = description => ({ type: "STRING", description });
 const fn = (name, description, props) => ({ name, description,
@@ -322,6 +388,8 @@ const TOOLS = [
   fn("remember", "Merkt sich dauerhaft eine Information über den Boss", { fact: str("Die Information") }),
   fn("save_skill", "Speichert dauerhaft, wie du etwas tun sollst. Nutze es, wenn der Boss dir etwas erklärt oder dich korrigiert. Gleicher Titel ersetzt den alten.",
     { title: str("Kurzer Titel"), instructions: str("Die Anleitung") }),
+  fn("create_file", "Erstellt oder ändert eine Datei: Webseite, Spiel, Programmcode, Text, Liste. Nutze es immer, wenn der Boss etwas erstellt haben will. Zum Ändern denselben Dateinamen verwenden.",
+    { filename: str("Dateiname mit Endung, z. B. seite.html"), description: str("Ausführlicher Auftrag mit allen Wünschen des Bosses") }),
   fn("search_chats", "Durchsucht frühere Chats mit dem Boss. Nutze es, wenn er sich auf ein früheres Gespräch bezieht.", { query: str("Suchwörter, durch Leerzeichen getrennt") }),
   fn("forget_all", "Löscht alles Gemerkte und alle Skills (nicht die Chats), nur auf ausdrücklichen Wunsch")
 ];
@@ -352,6 +420,7 @@ async function runTool(name, args) {
     return { city: p.name, current: w.current, daily: w.daily };
   }
   if (name === "remember") { memory.push(args.fact); save("jarvis_memory", memory); return { result: "Gemerkt" }; }
+  if (name === "create_file") return createFile(args.filename, args.description);
   if (name === "search_chats") return { treffer: searchChats(args.query) };
   if (name === "save_skill") {
     const title = String(args.title).slice(0, 60);
@@ -458,6 +527,13 @@ $("skillBtn").onclick = () => addMsg("jarvis", "Gemerkt: " + (memory.join("; ") 
   "\nSkills:\n" + (skills.map(k => "• " + k.title + ": " + k.instructions).join("\n") || "keine"));
 $("chatsBtn").onclick = () => showChats($("chats").hidden);
 $("newBtn").onclick = newChat;
+$("filesBtn").onclick = () => {
+  showChats(false);
+  if (!files.length) return void addMsg("jarvis", "Noch keine Dateien, Boss.", false);
+  $("log").append(...files.map(fileCard));
+  $("log").scrollTop = $("log").scrollHeight;
+};
+$("closePreview").onclick = () => { $("preview").hidden = true; $("frame").srcdoc = ""; };
 $("micBtn").onclick = () => {
   if (!SR) return addMsg("jarvis", "Dieser Browser kann keine Spracherkennung. Nimm Google Chrome.");
   setMic(!micOn);

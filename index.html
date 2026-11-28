@@ -8,7 +8,7 @@
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { background: #02060d; color: #cfefff; font-family: system-ui, sans-serif;
          height: 100vh; height: 100dvh; display: flex; flex-direction: column; align-items: center; overflow: hidden; }
-  header { width: 100%; display: flex; justify-content: space-between; padding: 12px 16px; }
+  header { width: 100%; flex-wrap: wrap; gap: 8px; display: flex; justify-content: space-between; padding: 12px 16px; }
   button { background: #06182a; color: #7fdcff; border: 1px solid #1c6f99; border-radius: 8px; padding: 8px 14px; cursor: pointer; }
   button.on { background: #1c6f99; color: #fff; }
   canvas { width: min(70vw, 42vh); height: min(70vw, 42vh); cursor: pointer; flex-shrink: 0; }
@@ -26,6 +26,7 @@
 <header>
   <button id="keyBtn" type="button">API-Key</button>
   <button id="elevenBtn" type="button">Stimmen-Key</button>
+  <button id="skillBtn" type="button">Gelernt</button>
   <button id="micBtn" type="button">Mikrofon an</button>
 </header>
 <canvas id="orb" width="500" height="500"></canvas>
@@ -49,6 +50,7 @@ const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } cat
 let apiKey = load("jarvis_key", "");
 let elevenKey = load("jarvis_eleven_key", "");
 let memory = load("jarvis_memory", []);
+let skills = load("jarvis_skills", []);
 let history = [];
 
 // ---------- Oberfläche ----------
@@ -260,7 +262,9 @@ const TOOLS = [
   fn("set_timer", "Stellt einen Timer", { seconds: { type: "NUMBER" }, label: str("Wofür") }),
   fn("get_weather", "Aktuelles Wetter und Vorhersage für eine Stadt", { city: str("Stadtname") }),
   fn("remember", "Merkt sich dauerhaft eine Information über den Boss", { fact: str("Die Information") }),
-  fn("forget_all", "Löscht alles Gemerkte, nur auf ausdrücklichen Wunsch")
+  fn("save_skill", "Speichert dauerhaft, wie du etwas tun sollst. Nutze es, wenn der Boss dir etwas erklärt oder dich korrigiert. Gleicher Titel ersetzt den alten.",
+    { title: str("Kurzer Titel"), instructions: str("Die Anleitung") }),
+  fn("forget_all", "Löscht alles Gemerkte und alle Skills, nur auf ausdrücklichen Wunsch")
 ];
 
 async function runTool(name, args) {
@@ -289,7 +293,14 @@ async function runTool(name, args) {
     return { city: p.name, current: w.current, daily: w.daily };
   }
   if (name === "remember") { memory.push(args.fact); save("jarvis_memory", memory); return { result: "Gemerkt" }; }
-  if (name === "forget_all") { memory = []; save("jarvis_memory", memory); return { result: "Gelöscht" }; }
+  if (name === "save_skill") {
+    const title = String(args.title).slice(0, 60);
+    skills = [...skills.filter(k => k.title !== title), { title, instructions: String(args.instructions).slice(0, 600) }].slice(-20);
+    save("jarvis_skills", skills);
+    addMsg("jarvis", "✦ Skill gespeichert: " + title);
+    return { result: "Gespeichert" };
+  }
+  if (name === "forget_all") { memory = []; skills = []; save("jarvis_memory", memory); save("jarvis_skills", skills); return { result: "Gelöscht" }; }
   return { error: "Unbekanntes Werkzeug" };
 }
 
@@ -300,7 +311,8 @@ async function callGemini(contents) {
       "Du bist J.A.R.V.I.S., der persönliche Assistent wie bei Iron Man. Nenne den Nutzer 'Boss'. " +
       "Antworte auf Deutsch, kurz, höflich, leicht trocken-humorvoll, ohne Markdown, weil du vorgelesen wirst. " +
       "Behaupte nie, etwas getan zu haben, wofür du kein Werkzeug benutzt hast. " +
-      "Jetzt ist: " + new Date().toLocaleString("de-DE") + ". Gemerkt: " + (memory.join("; ") || "nichts") }] },
+      "Jetzt ist: " + new Date().toLocaleString("de-DE") + ". Gemerkt: " + (memory.join("; ") || "nichts") +
+      ". Nennt der Boss etwas Dauerhaftes über sich, nutze remember. Gelernte Skills: " + (skills.map(k => k.title + ": " + k.instructions).join(" | ") || "keine") }] },
     contents,
     tools: [{ functionDeclarations: TOOLS }]
   };
@@ -381,6 +393,8 @@ $("elevenBtn").onclick = () => {
   const k = prompt("ElevenLabs API-Key einfügen (wird nur in diesem Browser gespeichert):", "");
   if (k) { elevenKey = k.trim(); save("jarvis_eleven_key", elevenKey); unlockAudio(); speak("Hallo Boss, so klinge ich jetzt."); }
 };
+$("skillBtn").onclick = () => addMsg("jarvis", "Gemerkt: " + (memory.join("; ") || "nichts") +
+  "\nSkills:\n" + (skills.map(k => "• " + k.title + ": " + k.instructions).join("\n") || "keine"));
 $("micBtn").onclick = () => {
   if (!SR) return addMsg("jarvis", "Dieser Browser kann keine Spracherkennung. Nimm Google Chrome.");
   setMic(!micOn);
